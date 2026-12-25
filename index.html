@@ -17,52 +17,26 @@
     canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 
     .hud-top {
-      position: fixed; top: max(12px, env(safe-area-inset-top)); left: 0; right: 0;
+      position: fixed; top: max(14px, env(safe-area-inset-top)); left: 0; right: 0;
       display: flex; flex-direction: column; align-items: center; pointer-events: none; z-index: 10;
     }
     .title {
       font-size: clamp(22px, 5vw, 36px); font-weight: 900; letter-spacing: 2px;
       color: #ffea9e; text-shadow: 0 3px 0 #8a4b14, 0 6px 18px rgba(0,0,0,0.65);
     }
-    .stats {
-      margin-top: 4px; font-size: 13px; font-weight: 600; color: rgba(255,255,255,0.85);
-      background: rgba(0,0,0,0.35); padding: 4px 12px; border-radius: 999px; backdrop-filter: blur(6px);
-    }
 
     .hud-bottom {
-      position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); left: 0; right: 0;
+      position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 0; right: 0;
       display: flex; flex-direction: column; align-items: center; gap: 8px;
       padding: 0 12px; z-index: 10; pointer-events: none;
     }
     .slider-row {
       pointer-events: auto; display: flex; align-items: center; gap: 10px;
-      background: rgba(15, 11, 24, 0.72); padding: 6px 14px; border-radius: 999px;
+      background: rgba(15, 11, 24, 0.72); padding: 8px 16px; border-radius: 999px;
       border: 1px solid rgba(255,255,255,0.14); backdrop-filter: blur(8px);
       font-size: 12px; font-weight: 700; color: #f5e6c8;
     }
-    .slider-row input[type="range"] { width: 130px; accent-color: #ffbe55; }
-
-    .btn-bar {
-      pointer-events: auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
-      max-width: 560px; width: 100%;
-    }
-    button {
-      border: none; border-radius: 12px; padding: 10px 14px;
-      font-size: 13px; font-weight: 800; letter-spacing: 0.4px; color: #fff;
-      cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,0.35);
-      transition: transform 0.08s ease, filter 0.12s ease;
-    }
-    button:active { transform: scale(0.94); }
-    .btn-pin { background: #36568f; }
-    .btn-pin.active { background: #2d8cff; box-shadow: 0 0 14px rgba(45,140,255,0.65); }
-    .btn-silly { background: #c45c2c; }
-    .btn-body { background: #3b7a5b; }
-    .btn-reset { background: #9c3438; }
-
-    .hint {
-      font-size: 11px; color: rgba(255,255,255,0.7); text-align: center;
-      text-shadow: 0 1px 4px rgba(0,0,0,0.8);
-    }
+    .slider-row input[type="range"] { width: 150px; accent-color: #ffbe55; }
 
     #loader {
       position: fixed; inset: 0; display: flex; flex-direction: column;
@@ -96,7 +70,6 @@
 
   <div class="hud-top">
     <div class="title">CAFE FACE 64</div>
-    <div class="stats" id="stats">PULLS: 0 &nbsp;|&nbsp; BRUSH: 65mm</div>
   </div>
 
   <div class="hud-bottom">
@@ -104,13 +77,6 @@
       <span>BRUSH</span>
       <input id="brushSlider" type="range" min="25" max="140" value="65" />
     </div>
-    <div class="btn-bar">
-      <button id="btnPin" class="btn-pin">PIN: OFF</button>
-      <button id="btnSilly" class="btn-silly">SILLY FACE</button>
-      <button id="btnBody" class="btn-body">BODY: OFF</button>
-      <button id="btnReset" class="btn-reset">RESET</button>
-    </div>
-    <div class="hint">Drag face to stretch &amp; boing &middot; Drag background to spin &middot; Pin to freeze</div>
   </div>
 
   <script type="module">
@@ -195,26 +161,18 @@
     const headPivot = new THREE.Group();
     scene.add(headPivot);
 
-    let bodyObj = null;
-    const deformableParts = [];
+    let headPart = null;
     let brushRadius = 0.065;
     const maxStretch = 0.14;
     const springStiffness = 190;
     const springDamping = 9.0;
 
-    let pinMode = false;
-    let bodyVisible = false;
-    let pullCount = 0;
-
     let isGrabbing = false;
-    let isSpinning = false;
     let grabWorldOrigin = new THREE.Vector3();
     let currentPullWorld = new THREE.Vector3();
     const grabPlane = new THREE.Plane();
     let activeEnergy = 0;
 
-    let spinX = 0, spinY = 0;
-    let lastPtrX = 0, lastPtrY = 0;
     let normPtrX = 0, normPtrY = 0;
 
     const raycaster = new THREE.Raycaster();
@@ -223,78 +181,79 @@
     const tmpLocal = new THREE.Vector3();
     const tmpHit = new THREE.Vector3();
 
-    function updateStatsUI() {
-      document.getElementById('stats').innerHTML =
-        `PULLS: ${pullCount} &nbsp;|&nbsp; BRUSH: ${Math.round(brushRadius * 1000)}mm`;
-    }
-
-    // --- Load model.glb ---
+    // --- Load model.glb and bake Head into a clean static Mesh for 100% accurate raycasting ---
     const loader = new GLTFLoader();
     loader.load('./model.glb', (gltf) => {
       const root = gltf.scene;
-      let headMesh = null;
+      root.updateMatrixWorld(true);
 
+      let srcHead = null;
       root.traverse((obj) => {
-        if (obj.name === 'Icosphere') {
-          obj.visible = false;
-          return;
-        }
-        if (obj.isMesh) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach((m) => {
-            if (!m) return;
-            m.side = THREE.DoubleSide;
-            if (m.map) {
-              m.emissiveMap = m.map;
-              m.emissive = new THREE.Color(0x454545);
-            }
-            m.roughness = 0.78;
-            m.metalness = 0.0;
-            m.needsUpdate = true;
-          });
-
-          if (obj.name.includes('Head')) {
-            headMesh = obj;
-          } else if (obj.name.includes('Body')) {
-            bodyObj = obj;
-          }
+        if (obj.isMesh && obj.name.includes('Head')) {
+          srcHead = obj;
         }
       });
 
-      root.updateMatrixWorld(true);
-      const box = new THREE.Box3();
-      if (headMesh) {
-        box.setFromObject(headMesh);
-      } else {
-        box.setFromObject(root);
+      if (!srcHead) {
+        document.getElementById('loader').innerHTML =
+          '<div style="color:#ff8080;font-weight:700;">Head mesh not found in model.glb</div>';
+        return;
       }
-      const center = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
 
-      // Recenter root inside headPivot so headPivot rotates around the head's center
-      root.position.sub(center);
-      headPivot.add(root);
+      // Bake SkinnedMesh / world transform into a fresh non-skinned BufferGeometry
+      const geo = srcHead.geometry.clone();
+      const posAttr = geo.attributes.position;
+      const v = new THREE.Vector3();
+
+      if (srcHead.isSkinnedMesh && srcHead.skeleton) {
+        srcHead.skeleton.update();
+        for (let i = 0; i < posAttr.count; i++) {
+          v.fromBufferAttribute(posAttr, i);
+          srcHead.applyBoneTransform(i, v);
+          v.applyMatrix4(srcHead.matrixWorld);
+          posAttr.setXYZ(i, v.x, v.y, v.z);
+        }
+      } else {
+        geo.applyMatrix4(srcHead.matrixWorld);
+      }
+
+      // Center geometry cleanly at (0, 0, 0)
+      geo.computeBoundingBox();
+      const center = geo.boundingBox.getCenter(new THREE.Vector3());
+      const size = geo.boundingBox.getSize(new THREE.Vector3());
+      geo.translate(-center.x, -center.y, -center.z);
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+      geo.computeVertexNormals();
+
+      // Upgrade materials to double-sided with subtle emissive boost
+      const mats = Array.isArray(srcHead.material) ? srcHead.material : [srcHead.material];
+      mats.forEach((m) => {
+        if (!m) return;
+        m.side = THREE.DoubleSide;
+        if (m.map) {
+          m.emissiveMap = m.map;
+          m.emissive = new THREE.Color(0x454545);
+        }
+        m.roughness = 0.78;
+        m.metalness = 0.0;
+        m.needsUpdate = true;
+      });
+
+      const staticHeadMesh = new THREE.Mesh(geo, srcHead.material);
+      headPivot.add(staticHeadMesh);
       headPivot.updateMatrixWorld(true);
 
-      if (bodyObj) bodyObj.visible = bodyVisible;
-
-      // Setup elastic vertex buffers on Head mesh
-      if (headMesh && headMesh.geometry && headMesh.geometry.attributes.position) {
-        const geo = headMesh.geometry;
-        const posAttr = geo.attributes.position;
-        const count = posAttr.count;
-        const rest = new Float32Array(posAttr.array);
-        deformableParts.push({
-          mesh: headMesh,
-          posAttr,
-          count,
-          rest,
-          pinned: new Float32Array(count * 3),
-          current: new Float32Array(count * 3),
-          vel: new Float32Array(count * 3),
-          weights: new Float32Array(count)
-        });
-      }
+      const count = posAttr.count;
+      headPart = {
+        mesh: staticHeadMesh,
+        posAttr: geo.attributes.position,
+        count,
+        rest: new Float32Array(geo.attributes.position.array),
+        current: new Float32Array(count * 3),
+        vel: new Float32Array(count * 3),
+        weights: new Float32Array(count)
+      };
 
       // Frame camera close-up on the face
       const radius = size.length() * 0.5;
@@ -318,121 +277,54 @@
     }
 
     function beginGrab(worldPoint) {
-      if (deformableParts.length === 0) return false;
+      if (!headPart) return false;
       isGrabbing = true;
       grabWorldOrigin.copy(worldPoint);
       currentPullWorld.set(0, 0, 0);
       const invTwoSigmaSq = 1 / (2 * brushRadius * brushRadius);
       let any = false;
 
-      for (const p of deformableParts) {
-        const mat = p.mesh.matrixWorld;
-        const arr = p.posAttr.array;
-        for (let i = 0; i < p.count; i++) {
-          const i3 = i * 3;
-          tmpVec.set(arr[i3], arr[i3 + 1], arr[i3 + 2]).applyMatrix4(mat);
-          const d2 = tmpVec.distanceToSquared(worldPoint);
-          let w = Math.exp(-d2 * invTwoSigmaSq);
-          if (w < 0.01) w = 0;
-          p.weights[i] = w;
-          if (w > 0.05) any = true;
-        }
+      const mat = headPart.mesh.matrixWorld;
+      const arr = headPart.posAttr.array;
+      for (let i = 0; i < headPart.count; i++) {
+        const i3 = i * 3;
+        tmpVec.set(arr[i3], arr[i3 + 1], arr[i3 + 2]).applyMatrix4(mat);
+        const d2 = tmpVec.distanceToSquared(worldPoint);
+        let w = Math.exp(-d2 * invTwoSigmaSq);
+        if (w < 0.01) w = 0;
+        headPart.weights[i] = w;
+        if (w > 0.05) any = true;
       }
       if (!any) { isGrabbing = false; return false; }
       return true;
     }
 
-    function endGrab(shouldPin) {
-      if (!isGrabbing) return;
+    function endGrab() {
+      if (!isGrabbing || !headPart) return;
       isGrabbing = false;
       const stretchNorm = Math.min(1, currentPullWorld.length() / maxStretch);
 
-      for (const p of deformableParts) {
-        const invMat = new THREE.Matrix4().copy(p.mesh.matrixWorld).invert();
-        tmpLocal.copy(currentPullWorld).transformDirection(invMat).multiplyScalar(currentPullWorld.length());
-        // Exact vector transform without translation:
-        tmpLocal.copy(currentPullWorld).applyMatrix4(new THREE.Matrix4().extractRotation(invMat));
-        const sx = p.mesh.getWorldScale(tmpVec).x || 1;
-        tmpLocal.divideScalar(sx);
-
-        for (let i = 0; i < p.count; i++) {
-          const w = p.weights[i];
-          if (w <= 0) continue;
-          const i3 = i * 3;
-          const px = tmpLocal.x * w, py = tmpLocal.y * w, pz = tmpLocal.z * w;
-          if (shouldPin) {
-            p.pinned[i3] += px; p.pinned[i3 + 1] += py; p.pinned[i3 + 2] += pz;
-            p.current[i3] = p.pinned[i3]; p.current[i3 + 1] = p.pinned[i3 + 1]; p.current[i3 + 2] = p.pinned[i3 + 2];
-            p.vel[i3] = p.vel[i3 + 1] = p.vel[i3 + 2] = 0;
-          } else {
-            p.current[i3] += px; p.current[i3 + 1] += py; p.current[i3 + 2] += pz;
-            p.vel[i3] -= px * 3.5; p.vel[i3 + 1] -= py * 3.5; p.vel[i3 + 2] -= pz * 3.5;
-          }
-          p.weights[i] = 0;
-        }
-      }
-      currentPullWorld.set(0, 0, 0);
-      activeEnergy = 1;
-      if (shouldPin) playChirp(580, 880, 0.11);
-      else playBoing(stretchNorm);
-    }
-
-    function resetFace() {
-      isGrabbing = false;
-      currentPullWorld.set(0, 0, 0);
-      spinX = 0; spinY = 0;
-      for (const p of deformableParts) {
-        for (let i = 0; i < p.count * 3; i++) {
-          p.vel[i] -= p.current[i] * 6;
-          p.pinned[i] = 0;
-        }
-        p.weights.fill(0);
-      }
-      activeEnergy = 1;
-      playBoing(0.8);
-    }
-
-    function applySillyFace() {
-      if (deformableParts.length === 0) return;
-      for (const p of deformableParts) {
-        p.pinned.fill(0); p.current.fill(0); p.vel.fill(0);
-      }
-      const p = deformableParts[0];
-      const mat = p.mesh.matrixWorld;
-      const invMat = new THREE.Matrix4().copy(mat).invert();
+      const invMat = new THREE.Matrix4().copy(headPart.mesh.matrixWorld).invert();
       const invRot = new THREE.Matrix4().extractRotation(invMat);
-      const scaleX = p.mesh.getWorldScale(new THREE.Vector3()).x || 1;
+      tmpLocal.copy(currentPullWorld).applyMatrix4(invRot);
 
-      for (let k = 0; k < 3; k++) {
-        const idx = Math.floor(Math.random() * p.count);
-        const pt = new THREE.Vector3(p.rest[idx * 3], p.rest[idx * 3 + 1], p.rest[idx * 3 + 2]).applyMatrix4(mat);
-        const dir = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() * 0.8 + 0.2).normalize();
-        const amt = brushRadius * (0.55 + Math.random() * 0.7);
-        const r = brushRadius * (0.75 + Math.random() * 0.5);
-        const invTwoSigmaSq = 1 / (2 * r * r);
-        const localPull = dir.multiplyScalar(amt).applyMatrix4(invRot).divideScalar(scaleX);
-
-        for (let i = 0; i < p.count; i++) {
-          const i3 = i * 3;
-          tmpVec.set(p.rest[i3], p.rest[i3 + 1], p.rest[i3 + 2]).applyMatrix4(mat);
-          const w = Math.exp(-tmpVec.distanceToSquared(pt) * invTwoSigmaSq);
-          if (w > 0.01) {
-            p.pinned[i3] += localPull.x * w;
-            p.pinned[i3 + 1] += localPull.y * w;
-            p.pinned[i3 + 2] += localPull.z * w;
-            p.current[i3] += localPull.x * w * 1.4;
-            p.current[i3 + 1] += localPull.y * w * 1.4;
-            p.current[i3 + 2] += localPull.z * w * 1.4;
-            p.vel[i3] += localPull.x * w * 5;
-            p.vel[i3 + 1] += localPull.y * w * 5;
-            p.vel[i3 + 2] += localPull.z * w * 5;
-          }
-        }
+      for (let i = 0; i < headPart.count; i++) {
+        const w = headPart.weights[i];
+        if (w <= 0) continue;
+        const i3 = i * 3;
+        const px = tmpLocal.x * w, py = tmpLocal.y * w, pz = tmpLocal.z * w;
+        headPart.current[i3] += px;
+        headPart.current[i3 + 1] += py;
+        headPart.current[i3 + 2] += pz;
+        headPart.vel[i3] -= px * 3.5;
+        headPart.vel[i3 + 1] -= py * 3.5;
+        headPart.vel[i3 + 2] -= pz * 3.5;
+        headPart.weights[i] = 0;
       }
-      pullCount++;
-      updateStatsUI();
+
+      currentPullWorld.set(0, 0, 0);
       activeEnergy = 1;
-      playBoing(1.0);
+      playBoing(stretchNorm);
     }
 
     // --- Pointer Events (Unified Mouse + Mobile Touch) ---
@@ -441,38 +333,22 @@
 
     dom.addEventListener('pointerdown', (e) => {
       ensureAudio();
+      if (!headPart) return;
       dom.setPointerCapture(e.pointerId);
       setNDC(e.clientX, e.clientY);
-      lastPtrX = e.clientX;
-      lastPtrY = e.clientY;
-
-      if (e.button === 2) {
-        isSpinning = true;
-        return;
-      }
 
       raycaster.setFromCamera(ptrNDC, camera);
-      const targets = deformableParts.map((p) => p.mesh);
-      const hits = raycaster.intersectObjects(targets, false);
+      const hits = raycaster.intersectObject(headPart.mesh, false);
       if (hits.length > 0 && beginGrab(hits[0].point)) {
         const camDir = new THREE.Vector3();
         camera.getWorldDirection(camDir);
         grabPlane.setFromNormalAndCoplanarPoint(camDir.negate(), hits[0].point);
-        pullCount++;
-        updateStatsUI();
         playChirp(260, 520, 0.08);
-      } else {
-        isSpinning = true;
       }
     });
 
     dom.addEventListener('pointermove', (e) => {
       setNDC(e.clientX, e.clientY);
-      const dx = e.clientX - lastPtrX;
-      const dy = e.clientY - lastPtrY;
-      lastPtrX = e.clientX;
-      lastPtrY = e.clientY;
-
       if (isGrabbing) {
         raycaster.setFromCamera(ptrNDC, camera);
         if (raycaster.ray.intersectPlane(grabPlane, tmpHit)) {
@@ -481,15 +357,11 @@
             currentPullWorld.setLength(maxStretch);
           }
         }
-      } else if (isSpinning) {
-        spinY += dx * 0.008;
-        spinX = THREE.MathUtils.clamp(spinX + dy * 0.008, -0.85, 0.85);
       }
     });
 
-    function handlePointerEnd(e) {
-      if (isGrabbing) endGrab(pinMode || e.shiftKey);
-      isSpinning = false;
+    function handlePointerEnd() {
+      if (isGrabbing) endGrab();
     }
     dom.addEventListener('pointerup', handlePointerEnd);
     dom.addEventListener('pointercancel', handlePointerEnd);
@@ -497,40 +369,10 @@
     window.addEventListener('wheel', (e) => {
       brushRadius = THREE.MathUtils.clamp(brushRadius - Math.sign(e.deltaY) * 0.008, 0.025, 0.14);
       document.getElementById('brushSlider').value = Math.round(brushRadius * 1000);
-      updateStatsUI();
     }, { passive: true });
 
-    // --- UI Buttons & Keyboard ---
-    const btnPin = document.getElementById('btnPin');
-    const btnBody = document.getElementById('btnBody');
-
-    function togglePin() {
-      pinMode = !pinMode;
-      btnPin.textContent = pinMode ? 'PIN: ON' : 'PIN: OFF';
-      btnPin.classList.toggle('active', pinMode);
-      playChirp(520, 780, 0.08);
-    }
-    function toggleBody() {
-      bodyVisible = !bodyVisible;
-      if (bodyObj) bodyObj.visible = bodyVisible;
-      btnBody.textContent = bodyVisible ? 'BODY: ON' : 'BODY: OFF';
-      playChirp(300, 480, 0.08);
-    }
-
-    btnPin.addEventListener('click', togglePin);
-    document.getElementById('btnSilly').addEventListener('click', applySillyFace);
-    btnBody.addEventListener('click', toggleBody);
-    document.getElementById('btnReset').addEventListener('click', resetFace);
     document.getElementById('brushSlider').addEventListener('input', (e) => {
       brushRadius = Number(e.target.value) / 1000;
-      updateStatsUI();
-    });
-
-    window.addEventListener('keydown', (e) => {
-      if (e.code === 'KeyR') resetFace();
-      else if (e.code === 'Space') { e.preventDefault(); applySillyFace(); }
-      else if (e.code === 'KeyP') togglePin();
-      else if (e.code === 'KeyB') toggleBody();
     });
 
     window.addEventListener('resize', () => {
@@ -546,64 +388,58 @@
       const dt = Math.min(clock.getDelta(), 0.033);
       const t = clock.elapsedTime;
 
-      // Idle floating bob & cursor look-at
+      // Subtle floating bob & gentle look-at cursor
       headPivot.position.y = Math.sin(t * 1.9) * 0.008;
-      if (!isSpinning) {
-        spinX = THREE.MathUtils.lerp(spinX, 0, dt * 3.5);
-        spinY = THREE.MathUtils.lerp(spinY, 0, dt * 3.5);
-      }
-      const lookY = (!isGrabbing && !isSpinning) ? normPtrX * 0.22 : 0;
-      const lookX = (!isGrabbing && !isSpinning) ? -normPtrY * 0.14 : 0;
-      headPivot.rotation.x = THREE.MathUtils.lerp(headPivot.rotation.x, spinX + lookX, dt * 10);
-      headPivot.rotation.y = THREE.MathUtils.lerp(headPivot.rotation.y, spinY + lookY, dt * 10);
+      const lookY = !isGrabbing ? normPtrX * 0.22 : 0;
+      const lookX = !isGrabbing ? -normPtrY * 0.14 : 0;
+      headPivot.rotation.x = THREE.MathUtils.lerp(headPivot.rotation.x, lookX, dt * 10);
+      headPivot.rotation.y = THREE.MathUtils.lerp(headPivot.rotation.y, lookY, dt * 10);
       headPivot.updateMatrixWorld(true);
 
       // Update elastic vertices
-      if (isGrabbing || activeEnergy > 0.0001) {
+      if (headPart && (isGrabbing || activeEnergy > 0.0001)) {
         let maxE = 0;
-        for (const p of deformableParts) {
-          let localPullX = 0, localPullY = 0, localPullZ = 0;
-          if (isGrabbing) {
-            const invMat = new THREE.Matrix4().copy(p.mesh.matrixWorld).invert();
-            const invRot = new THREE.Matrix4().extractRotation(invMat);
-            const sx = p.mesh.getWorldScale(tmpVec).x || 1;
-            tmpLocal.copy(currentPullWorld).applyMatrix4(invRot).divideScalar(sx);
-            localPullX = tmpLocal.x; localPullY = tmpLocal.y; localPullZ = tmpLocal.z;
-          }
-
-          const arr = p.posAttr.array;
-          const lerpAlpha = Math.min(1, dt * 28);
-
-          for (let i = 0; i < p.count; i++) {
-            const i3 = i * 3;
-            const w = p.weights[i];
-            if (isGrabbing && w > 0) {
-              const dx = p.pinned[i3] + localPullX * w;
-              const dy = p.pinned[i3 + 1] + localPullY * w;
-              const dz = p.pinned[i3 + 2] + localPullZ * w;
-              p.current[i3] += (dx - p.current[i3]) * lerpAlpha;
-              p.current[i3 + 1] += (dy - p.current[i3 + 1]) * lerpAlpha;
-              p.current[i3 + 2] += (dz - p.current[i3 + 2]) * lerpAlpha;
-              p.vel[i3] = p.vel[i3 + 1] = p.vel[i3 + 2] = 0;
-              maxE = 1;
-            } else {
-              for (let c = 0; c < 3; c++) {
-                const idx = i3 + c;
-                const disp = p.current[idx] - p.pinned[idx];
-                const acc = -springStiffness * disp - springDamping * p.vel[idx];
-                p.vel[idx] += acc * dt;
-                p.current[idx] += p.vel[idx] * dt;
-                const e = disp * disp + p.vel[idx] * p.vel[idx] * 0.01;
-                if (e > maxE) maxE = e;
-              }
-            }
-            arr[i3] = p.rest[i3] + p.current[i3];
-            arr[i3 + 1] = p.rest[i3 + 1] + p.current[i3 + 1];
-            arr[i3 + 2] = p.rest[i3 + 2] + p.current[i3 + 2];
-          }
-          p.posAttr.needsUpdate = true;
-          p.mesh.geometry.computeVertexNormals();
+        let localPullX = 0, localPullY = 0, localPullZ = 0;
+        if (isGrabbing) {
+          const invMat = new THREE.Matrix4().copy(headPart.mesh.matrixWorld).invert();
+          const invRot = new THREE.Matrix4().extractRotation(invMat);
+          tmpLocal.copy(currentPullWorld).applyMatrix4(invRot);
+          localPullX = tmpLocal.x; localPullY = tmpLocal.y; localPullZ = tmpLocal.z;
         }
+
+        const arr = headPart.posAttr.array;
+        const lerpAlpha = Math.min(1, dt * 28);
+
+        for (let i = 0; i < headPart.count; i++) {
+          const i3 = i * 3;
+          const w = headPart.weights[i];
+          if (isGrabbing && w > 0) {
+            const dx = localPullX * w;
+            const dy = localPullY * w;
+            const dz = localPullZ * w;
+            headPart.current[i3] += (dx - headPart.current[i3]) * lerpAlpha;
+            headPart.current[i3 + 1] += (dy - headPart.current[i3 + 1]) * lerpAlpha;
+            headPart.current[i3 + 2] += (dz - headPart.current[i3 + 2]) * lerpAlpha;
+            headPart.vel[i3] = headPart.vel[i3 + 1] = headPart.vel[i3 + 2] = 0;
+            maxE = 1;
+          } else {
+            for (let c = 0; c < 3; c++) {
+              const idx = i3 + c;
+              const disp = headPart.current[idx];
+              const acc = -springStiffness * disp - springDamping * headPart.vel[idx];
+              headPart.vel[idx] += acc * dt;
+              headPart.current[idx] += headPart.vel[idx] * dt;
+              const e = disp * disp + headPart.vel[idx] * headPart.vel[idx] * 0.01;
+              if (e > maxE) maxE = e;
+            }
+          }
+          arr[i3] = headPart.rest[i3] + headPart.current[i3];
+          arr[i3 + 1] = headPart.rest[i3 + 1] + headPart.current[i3 + 1];
+          arr[i3 + 2] = headPart.rest[i3 + 2] + headPart.current[i3 + 2];
+        }
+        headPart.posAttr.needsUpdate = true;
+        headPart.mesh.geometry.computeVertexNormals();
+        headPart.mesh.geometry.computeBoundingSphere();
         activeEnergy = isGrabbing ? 1 : maxE;
       }
 
