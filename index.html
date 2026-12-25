@@ -161,7 +161,7 @@
     const headPivot = new THREE.Group();
     scene.add(headPivot);
 
-    let headPart = null;
+    const headParts = [];
     let brushRadius = 0.065;
     const maxStretch = 0.14;
     const springStiffness = 190;
@@ -181,80 +181,105 @@
     const tmpLocal = new THREE.Vector3();
     const tmpHit = new THREE.Vector3();
 
-    // --- Load model.glb and bake Head into a clean static Mesh for 100% accurate raycasting ---
+    // --- Load model.glb and bake ALL Head primitives (Front + Back) into clean static Meshes ---
     const loader = new GLTFLoader();
     loader.load('./model.glb', (gltf) => {
       const root = gltf.scene;
       root.updateMatrixWorld(true);
 
-      let srcHead = null;
+      const srcHeads = [];
       root.traverse((obj) => {
-        if (obj.isMesh && obj.name.includes('Head')) {
-          srcHead = obj;
+        if (obj.isMesh && (obj.name.includes('Head') || (obj.parent && obj.parent.name.includes('Head')))) {
+          srcHeads.push(obj);
         }
       });
 
-      if (!srcHead) {
+      if (srcHeads.length === 0) {
         document.getElementById('loader').innerHTML =
           '<div style="color:#ff8080;font-weight:700;">Head mesh not found in model.glb</div>';
         return;
       }
 
-      // Bake SkinnedMesh / world transform into a fresh non-skinned BufferGeometry
-      const geo = srcHead.geometry.clone();
-      const posAttr = geo.attributes.position;
+      // Bake each primitive into world space and compute combined bounding box
+      const bakedGeos = [];
+      const combinedBox = new THREE.Box3();
       const v = new THREE.Vector3();
+      let frontNormalZ = 0;
 
-      if (srcHead.isSkinnedMesh && srcHead.skeleton) {
-        srcHead.skeleton.update();
-        for (let i = 0; i < posAttr.count; i++) {
-          v.fromBufferAttribute(posAttr, i);
-          srcHead.applyBoneTransform(i, v);
-          v.applyMatrix4(srcHead.matrixWorld);
-          posAttr.setXYZ(i, v.x, v.y, v.z);
+      for (const src of srcHeads) {
+        const geo = src.geometry.clone();
+        const posAttr = geo.attributes.position;
+
+        if (src.isSkinnedMesh && src.skeleton) {
+          src.skeleton.update();
+          for (let i = 0; i < posAttr.count; i++) {
+            v.fromBufferAttribute(posAttr, i);
+            src.applyBoneTransform(i, v);
+            v.applyMatrix4(src.matrixWorld);
+            posAttr.setXYZ(i, v.x, v.y, v.z);
+          }
+        } else {
+          geo.applyMatrix4(src.matrixWorld);
         }
-      } else {
-        geo.applyMatrix4(srcHead.matrixWorld);
+
+        geo.computeBoundingBox();
+        combinedBox.union(geo.boundingBox);
+
+        // Check which way the Front_Mat faces so we auto-orient toward +Z (camera)
+        const matName = (src.material && src.material.name) ? src.material.name : '';
+        if (matName.includes('Front')) {
+          geo.computeVertexNormals();
+          const nAttr = geo.attributes.normal;
+          for (let i = 0; i < nAttr.count; i += 10) {
+            frontNormalZ += nAttr.getZ(i);
+          }
+        }
+
+        bakedGeos.push({ geo, material: src.material });
       }
 
-      // Center geometry cleanly at (0, 0, 0) and rotate 180 deg so the face points at the camera (+Z)
-      geo.computeBoundingBox();
-      const center = geo.boundingBox.getCenter(new THREE.Vector3());
-      const size = geo.boundingBox.getSize(new THREE.Vector3());
-      geo.translate(-center.x, -center.y, -center.z);
-      geo.rotateY(Math.PI);
-      geo.computeBoundingBox();
-      geo.computeBoundingSphere();
-      geo.computeVertexNormals();
+      const center = combinedBox.getCenter(new THREE.Vector3());
+      const size = combinedBox.getSize(new THREE.Vector3());
+      const needsFlipY = frontNormalZ < 0;
 
-      // Upgrade materials to double-sided with subtle emissive boost
-      const mats = Array.isArray(srcHead.material) ? srcHead.material : [srcHead.material];
-      mats.forEach((m) => {
-        if (!m) return;
-        m.side = THREE.DoubleSide;
-        if (m.map) {
-          m.emissiveMap = m.map;
-          m.emissive = new THREE.Color(0x454545);
-        }
-        m.roughness = 0.78;
-        m.metalness = 0.0;
-        m.needsUpdate = true;
-      });
+      for (const item of bakedGeos) {
+        const { geo, material } = item;
+        geo.translate(-center.x, -center.y, -center.z);
+        if (needsFlipY) geo.rotateY(Math.PI);
+        geo.computeBoundingBox();
+        geo.computeBoundingSphere();
+        geo.computeVertexNormals();
 
-      const staticHeadMesh = new THREE.Mesh(geo, srcHead.material);
-      headPivot.add(staticHeadMesh);
+        const mats = Array.isArray(material) ? material : [material];
+        mats.forEach((m) => {
+          if (!m) return;
+          m.side = THREE.DoubleSide;
+          if (m.map) {
+            m.emissiveMap = m.map;
+            m.emissive = new THREE.Color(0x454545);
+          }
+          m.roughness = 0.78;
+          m.metalness = 0.0;
+          m.needsUpdate = true;
+        });
+
+        const staticMesh = new THREE.Mesh(geo, material);
+        headPivot.add(staticMesh);
+
+        const posAttr = geo.attributes.position;
+        const count = posAttr.count;
+        headParts.push({
+          mesh: staticMesh,
+          posAttr,
+          count,
+          rest: new Float32Array(posAttr.array),
+          current: new Float32Array(count * 3),
+          vel: new Float32Array(count * 3),
+          weights: new Float32Array(count)
+        });
+      }
+
       headPivot.updateMatrixWorld(true);
-
-      const count = posAttr.count;
-      headPart = {
-        mesh: staticHeadMesh,
-        posAttr: geo.attributes.position,
-        count,
-        rest: new Float32Array(geo.attributes.position.array),
-        current: new Float32Array(count * 3),
-        vel: new Float32Array(count * 3),
-        weights: new Float32Array(count)
-      };
 
       // Frame camera close-up on the face
       const radius = size.length() * 0.5;
@@ -278,49 +303,53 @@
     }
 
     function beginGrab(worldPoint) {
-      if (!headPart) return false;
+      if (headParts.length === 0) return false;
       isGrabbing = true;
       grabWorldOrigin.copy(worldPoint);
       currentPullWorld.set(0, 0, 0);
       const invTwoSigmaSq = 1 / (2 * brushRadius * brushRadius);
       let any = false;
 
-      const mat = headPart.mesh.matrixWorld;
-      const arr = headPart.posAttr.array;
-      for (let i = 0; i < headPart.count; i++) {
-        const i3 = i * 3;
-        tmpVec.set(arr[i3], arr[i3 + 1], arr[i3 + 2]).applyMatrix4(mat);
-        const d2 = tmpVec.distanceToSquared(worldPoint);
-        let w = Math.exp(-d2 * invTwoSigmaSq);
-        if (w < 0.01) w = 0;
-        headPart.weights[i] = w;
-        if (w > 0.05) any = true;
+      for (const p of headParts) {
+        const mat = p.mesh.matrixWorld;
+        const arr = p.posAttr.array;
+        for (let i = 0; i < p.count; i++) {
+          const i3 = i * 3;
+          tmpVec.set(arr[i3], arr[i3 + 1], arr[i3 + 2]).applyMatrix4(mat);
+          const d2 = tmpVec.distanceToSquared(worldPoint);
+          let w = Math.exp(-d2 * invTwoSigmaSq);
+          if (w < 0.01) w = 0;
+          p.weights[i] = w;
+          if (w > 0.05) any = true;
+        }
       }
       if (!any) { isGrabbing = false; return false; }
       return true;
     }
 
     function endGrab() {
-      if (!isGrabbing || !headPart) return;
+      if (!isGrabbing || headParts.length === 0) return;
       isGrabbing = false;
       const stretchNorm = Math.min(1, currentPullWorld.length() / maxStretch);
 
-      const invMat = new THREE.Matrix4().copy(headPart.mesh.matrixWorld).invert();
-      const invRot = new THREE.Matrix4().extractRotation(invMat);
-      tmpLocal.copy(currentPullWorld).applyMatrix4(invRot);
+      for (const p of headParts) {
+        const invMat = new THREE.Matrix4().copy(p.mesh.matrixWorld).invert();
+        const invRot = new THREE.Matrix4().extractRotation(invMat);
+        tmpLocal.copy(currentPullWorld).applyMatrix4(invRot);
 
-      for (let i = 0; i < headPart.count; i++) {
-        const w = headPart.weights[i];
-        if (w <= 0) continue;
-        const i3 = i * 3;
-        const px = tmpLocal.x * w, py = tmpLocal.y * w, pz = tmpLocal.z * w;
-        headPart.current[i3] += px;
-        headPart.current[i3 + 1] += py;
-        headPart.current[i3 + 2] += pz;
-        headPart.vel[i3] -= px * 3.5;
-        headPart.vel[i3 + 1] -= py * 3.5;
-        headPart.vel[i3 + 2] -= pz * 3.5;
-        headPart.weights[i] = 0;
+        for (let i = 0; i < p.count; i++) {
+          const w = p.weights[i];
+          if (w <= 0) continue;
+          const i3 = i * 3;
+          const px = tmpLocal.x * w, py = tmpLocal.y * w, pz = tmpLocal.z * w;
+          p.current[i3] += px;
+          p.current[i3 + 1] += py;
+          p.current[i3 + 2] += pz;
+          p.vel[i3] -= px * 3.5;
+          p.vel[i3 + 1] -= py * 3.5;
+          p.vel[i3 + 2] -= pz * 3.5;
+          p.weights[i] = 0;
+        }
       }
 
       currentPullWorld.set(0, 0, 0);
@@ -334,12 +363,12 @@
 
     dom.addEventListener('pointerdown', (e) => {
       ensureAudio();
-      if (!headPart) return;
+      if (headParts.length === 0) return;
       dom.setPointerCapture(e.pointerId);
       setNDC(e.clientX, e.clientY);
 
       raycaster.setFromCamera(ptrNDC, camera);
-      const hits = raycaster.intersectObject(headPart.mesh, false);
+      const hits = raycaster.intersectObjects(headParts.map((p) => p.mesh), false);
       if (hits.length > 0 && beginGrab(hits[0].point)) {
         const camDir = new THREE.Vector3();
         camera.getWorldDirection(camDir);
@@ -397,50 +426,52 @@
       headPivot.rotation.y = THREE.MathUtils.lerp(headPivot.rotation.y, lookY, dt * 10);
       headPivot.updateMatrixWorld(true);
 
-      // Update elastic vertices
-      if (headPart && (isGrabbing || activeEnergy > 0.0001)) {
+      // Update elastic vertices across all head primitives
+      if (headParts.length > 0 && (isGrabbing || activeEnergy > 0.0001)) {
         let maxE = 0;
-        let localPullX = 0, localPullY = 0, localPullZ = 0;
-        if (isGrabbing) {
-          const invMat = new THREE.Matrix4().copy(headPart.mesh.matrixWorld).invert();
-          const invRot = new THREE.Matrix4().extractRotation(invMat);
-          tmpLocal.copy(currentPullWorld).applyMatrix4(invRot);
-          localPullX = tmpLocal.x; localPullY = tmpLocal.y; localPullZ = tmpLocal.z;
-        }
-
-        const arr = headPart.posAttr.array;
         const lerpAlpha = Math.min(1, dt * 28);
 
-        for (let i = 0; i < headPart.count; i++) {
-          const i3 = i * 3;
-          const w = headPart.weights[i];
-          if (isGrabbing && w > 0) {
-            const dx = localPullX * w;
-            const dy = localPullY * w;
-            const dz = localPullZ * w;
-            headPart.current[i3] += (dx - headPart.current[i3]) * lerpAlpha;
-            headPart.current[i3 + 1] += (dy - headPart.current[i3 + 1]) * lerpAlpha;
-            headPart.current[i3 + 2] += (dz - headPart.current[i3 + 2]) * lerpAlpha;
-            headPart.vel[i3] = headPart.vel[i3 + 1] = headPart.vel[i3 + 2] = 0;
-            maxE = 1;
-          } else {
-            for (let c = 0; c < 3; c++) {
-              const idx = i3 + c;
-              const disp = headPart.current[idx];
-              const acc = -springStiffness * disp - springDamping * headPart.vel[idx];
-              headPart.vel[idx] += acc * dt;
-              headPart.current[idx] += headPart.vel[idx] * dt;
-              const e = disp * disp + headPart.vel[idx] * headPart.vel[idx] * 0.01;
-              if (e > maxE) maxE = e;
-            }
+        for (const p of headParts) {
+          let localPullX = 0, localPullY = 0, localPullZ = 0;
+          if (isGrabbing) {
+            const invMat = new THREE.Matrix4().copy(p.mesh.matrixWorld).invert();
+            const invRot = new THREE.Matrix4().extractRotation(invMat);
+            tmpLocal.copy(currentPullWorld).applyMatrix4(invRot);
+            localPullX = tmpLocal.x; localPullY = tmpLocal.y; localPullZ = tmpLocal.z;
           }
-          arr[i3] = headPart.rest[i3] + headPart.current[i3];
-          arr[i3 + 1] = headPart.rest[i3 + 1] + headPart.current[i3 + 1];
-          arr[i3 + 2] = headPart.rest[i3 + 2] + headPart.current[i3 + 2];
+
+          const arr = p.posAttr.array;
+          for (let i = 0; i < p.count; i++) {
+            const i3 = i * 3;
+            const w = p.weights[i];
+            if (isGrabbing && w > 0) {
+              const dx = localPullX * w;
+              const dy = localPullY * w;
+              const dz = localPullZ * w;
+              p.current[i3] += (dx - p.current[i3]) * lerpAlpha;
+              p.current[i3 + 1] += (dy - p.current[i3 + 1]) * lerpAlpha;
+              p.current[i3 + 2] += (dz - p.current[i3 + 2]) * lerpAlpha;
+              p.vel[i3] = p.vel[i3 + 1] = p.vel[i3 + 2] = 0;
+              maxE = 1;
+            } else {
+              for (let c = 0; c < 3; c++) {
+                const idx = i3 + c;
+                const disp = p.current[idx];
+                const acc = -springStiffness * disp - springDamping * p.vel[idx];
+                p.vel[idx] += acc * dt;
+                p.current[idx] += p.vel[idx] * dt;
+                const e = disp * disp + p.vel[idx] * p.vel[idx] * 0.01;
+                if (e > maxE) maxE = e;
+              }
+            }
+            arr[i3] = p.rest[i3] + p.current[i3];
+            arr[i3 + 1] = p.rest[i3 + 1] + p.current[i3 + 1];
+            arr[i3 + 2] = p.rest[i3 + 2] + p.current[i3 + 2];
+          }
+          p.posAttr.needsUpdate = true;
+          p.mesh.geometry.computeVertexNormals();
+          p.mesh.geometry.computeBoundingSphere();
         }
-        headPart.posAttr.needsUpdate = true;
-        headPart.mesh.geometry.computeVertexNormals();
-        headPart.mesh.geometry.computeBoundingSphere();
         activeEnergy = isGrabbing ? 1 : maxE;
       }
 
