@@ -217,11 +217,12 @@
         geo.applyMatrix4(srcHead.matrixWorld);
       }
 
-      // Center geometry cleanly at (0, 0, 0)
+      // Center geometry cleanly at (0, 0, 0) and rotate 180 deg so the face points at the camera (+Z)
       geo.computeBoundingBox();
       const center = geo.boundingBox.getCenter(new THREE.Vector3());
       const size = geo.boundingBox.getSize(new THREE.Vector3());
       geo.translate(-center.x, -center.y, -center.z);
+      geo.rotateY(Math.PI);
       geo.computeBoundingBox();
       geo.computeBoundingSphere();
       geo.computeVertexNormals();
